@@ -43,7 +43,7 @@ az postgres flexible-server execute \
 
  ### install azure
  curl -sL https://aka.ms/InstallAzureCLIDeb | sudo bash
-
+#pip install --upgrade pip azure-cli
   ### checking logs
 
   az containerapp logs show   --name expense-provision-app   --resource-group rg-groceries-provision-v2   --type console   --tail 100
