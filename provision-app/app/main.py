@@ -90,6 +90,8 @@ async def read_dashboard(request: Request, db: Session = Depends(get_db)):
         extract('month', ExpenseEntry.date) == today.month
     ).all()
     
+    total_spent = sum(e.amount for e in expenses if e.amount < 0)
+    total_income = sum(e.amount for e in expenses if e.amount > 0)
     all_amounts = [amt for (amt,) in db.query(ExpenseEntry.amount).all()]
     net_balance = sum(all_amounts)
     
@@ -198,20 +200,6 @@ async def search_expenses(
         })
     return html
 
-
-@app.get("/expenses/{expense_id}", response_class=HTMLResponse)
-async def get_expense_row(request: Request, expense_id: int, db: Session = Depends(get_db)):
-    expense = crud.get_expense(db, expense_id)
-    return templates.TemplateResponse(
-        request=request, 
-        name="partials/expense_row.html", 
-        context={
-            "expense": expense,
-            "ExpenseTypeEnum": ExpenseTypeEnum
-        }
-    )
-
-
 @app.get("/expenses/new", response_class=HTMLResponse)
 async def new_expense_form(request: Request):
     today_str = date.today().strftime('%Y-%m-%d')
@@ -253,6 +241,20 @@ async def create_expense_endpoint(
             "ExpenseTypeEnum": ExpenseTypeEnum
         }
     )
+
+
+@app.get("/expenses/{expense_id}", response_class=HTMLResponse)
+async def get_expense_row(request: Request, expense_id: int, db: Session = Depends(get_db)):
+    expense = crud.get_expense(db, expense_id)
+    return templates.TemplateResponse(
+        request=request, 
+        name="partials/expense_row.html", 
+        context={
+            "expense": expense,
+            "ExpenseTypeEnum": ExpenseTypeEnum
+        }
+    )
+
 
 
 @app.post("/expenses/quick", response_class=HTMLResponse)
