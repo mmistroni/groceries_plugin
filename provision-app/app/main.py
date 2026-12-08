@@ -90,9 +90,8 @@ async def read_dashboard(request: Request, db: Session = Depends(get_db)):
         extract('month', ExpenseEntry.date) == today.month
     ).all()
     
-    total_spent = sum(e.amount for e in expenses if e.amount < 0)
-    total_income = sum(e.amount for e in expenses if e.amount > 0)
-    net_balance = sum(e.amount for e in expenses)
+    all_amounts = [amt for (amt,) in db.query(ExpenseEntry.amount).all()]
+    net_balance = sum(all_amounts)
     
     rules = db.query(ScheduledRule).filter(ScheduledRule.is_active == True).all()
     active_dd_count = sum(1 for r in rules if r.rule_type == 'direct_debit')
@@ -169,22 +168,25 @@ async def read_admin_settings(request: Request, db: Session = Depends(get_db)):
 # --- HTMX / AJAX CRUD ROUTES ---
 
 @app.get("/expenses/search", response_class=HTMLResponse)
+@app.get("/expenses/search", response_class=HTMLResponse)
 async def search_expenses(
     request: Request,
     search: Optional[str] = None,
     user_filter: Optional[str] = None,
-    category_filter: Optional[int] = None,
+    category_filter: Optional[str] = None,
     db: Session = Depends(get_db)
 ):
-    category_id = int(category_filter) if isinstance(category_filter, str) and category_filter.isdigit() else None
-    
+    clean_search = search.strip() if search else None
+    clean_user = user_filter.strip() if user_filter else None
+    category_id = int(category_filter) if category_filter and category_filter.strip().isdigit() else None
+
     expenses = crud.get_expenses(
-        db, 
-        search=search, 
-        user=user_filter or None, 
+        db,
+        search=clean_search,
+        user=clean_user,
         expense_type=category_id
     )
-    
+
     if not expenses:
         return "<tr><td colspan='6' class='py-12 text-center text-slate-500'><i class='fa-solid fa-receipt text-4xl mb-3 block'></i>No matching expenses found.</td></tr>"
         
