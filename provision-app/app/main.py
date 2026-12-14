@@ -10,6 +10,8 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy import extract
 from sqlalchemy.orm import Session
 
+from collections import defaultdict
+from fastapi.encoders import jsonable_encoder
 from .config import settings
 from .database import get_db, SessionLocal
 from contextlib import asynccontextmanager
@@ -80,7 +82,83 @@ templates.env.globals["datetime"] = datetime
 templates.env.globals["ExpenseTypeEnum"] = ExpenseTypeEnum
 
 
+
+
+
 # --- UI PAGES ROUTING ---
+def build_dashboard_charts(db: Session) -> tuple[dict, dict]:
+    """Builds monthly category spending trends and balance progress payloads."""
+    all_entries = (
+        db.query(ExpenseEntry)
+        .filter(ExpenseEntry.date.isnot(None))
+        .order_by(ExpenseEntry.date.asc(), ExpenseEntry.id.asc())
+        .all()
+    )
+
+    months_seen: list[str] = []
+    month_set: set[str] = set()
+    category_month_spend: dict[int, dict[str, float]] = defaultdict(lambda: defaultdict(float))
+    monthly_net_change: dict[str, float] = defaultdict(float)
+
+    balance_labels: list[str] = []
+    cumulative_series: list[float] = []
+    running_balance = 0.0
+
+    for entry in all_entries:
+        dt = entry.date if isinstance(entry.date, datetime) else datetime.combine(entry.date, datetime.min.time())
+        month_key = dt.strftime("%Y-%m")
+        if month_key not in month_set:
+            month_set.add(month_key)
+            months_seen.append(month_key)
+
+        amt = float(entry.amount or 0.0)
+        monthly_net_change[month_key] += amt
+
+        # Track spending (negative amounts) by category enum value
+        if amt < 0:
+            cat = ExpenseTypeEnum.from_code(entry.expense_type) or ExpenseTypeEnum.OTHER
+            category_month_spend[int(cat.value)][month_key] += round(abs(amt), 2)
+
+        # Track running balance across chronological entries
+        running_balance = round(running_balance + amt, 2)
+        balance_labels.append(dt.strftime("%Y-%m-%d"))
+        cumulative_series.append(running_balance)
+
+    # Sort categories consistently by enum value
+    active_cat_ids = sorted(category_month_spend.keys())
+    palette = [
+        "#6366f1", "#f59e0b", "#06b6d4", "#10b981", "#a855f7",
+        "#ec4899", "#3b82f6", "#84cc16", "#f97316", "#14b8a6",
+    ]
+
+    datasets = []
+    for idx, cat_val in enumerate(active_cat_ids):
+        cat_enum = ExpenseTypeEnum.from_code(cat_val) or ExpenseTypeEnum.OTHER
+        color = palette[idx % len(palette)]
+        datasets.append({
+            "label": cat_enum.display_name,
+            "data": [round(category_month_spend[cat_val].get(m, 0.0), 2) for m in months_seen],
+            "borderColor": color,
+            "backgroundColor": color,
+            "tension": 0.3,
+            "fill": False,
+            "pointRadius": 3,
+        })
+
+    category_chart_data = {
+        "labels": months_seen,
+        "datasets": datasets,
+    }
+
+    balance_chart_data = {
+        "labels": balance_labels,
+        "cumulative": cumulative_series,
+        "monthlyLabels": months_seen,
+        "monthlyNet": [round(monthly_net_change[m], 2) for m in months_seen],
+    }
+
+    return jsonable_encoder(category_chart_data), jsonable_encoder(balance_chart_data)
+
 
 @app.get("/", response_class=HTMLResponse)
 async def read_dashboard(request: Request, db: Session = Depends(get_db)):
@@ -94,7 +172,10 @@ async def read_dashboard(request: Request, db: Session = Depends(get_db)):
     total_income = sum(e.amount for e in expenses if e.amount > 0)
     all_amounts = [amt for (amt,) in db.query(ExpenseEntry.amount).all()]
     net_balance = sum(all_amounts)
-    
+
+    category_chart_data, balance_chart_data = build_dashboard_charts(db)
+
+
     rules = db.query(ScheduledRule).filter(ScheduledRule.is_active == True).all()
     active_dd_count = sum(1 for r in rules if r.rule_type == 'direct_debit')
     active_dd_total = sum(r.amount for r in rules if r.rule_type == 'direct_debit')
@@ -114,7 +195,9 @@ async def read_dashboard(request: Request, db: Session = Depends(get_db)):
             "lump_sum_total": lump_sum_total,
             "net_balance": net_balance,
             "recent_expenses": recent,
-            "ExpenseTypeEnum": ExpenseTypeEnum
+            "ExpenseTypeEnum": ExpenseTypeEnum,
+            "category_chart_data": category_chart_data,
+            "balance_chart_data": balance_chart_data,
         }
     )
 

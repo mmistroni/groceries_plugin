@@ -54,6 +54,73 @@
     </div>
 </div>
 
+<!-- Two-Tab Analytics Panel -->
+<div class="glass-card rounded-2xl p-6 space-y-5">
+    <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b border-slate-800 pb-4">
+        <div class="flex items-center gap-2 bg-slate-900/90 p-1 rounded-xl border border-slate-800 w-fit">
+            <button type="button"
+                    id="tab-btn-categories"
+                    onclick="switchChartTab('categories')"
+                    class="px-4 py-2 rounded-lg text-xs font-semibold transition-all bg-brand-600 text-white shadow-sm">
+                <i class="fa-solid fa-chart-line mr-1.5"></i>Category Spending Trends
+            </button>
+            <button type="button"
+                    id="tab-btn-balance"
+                    onclick="switchChartTab('balance')"
+                    class="px-4 py-2 rounded-lg text-xs font-semibold transition-all text-slate-400 hover:text-white">
+                <i class="fa-solid fa-wallet mr-1.5"></i>Balance Progress
+            </button>
+        </div>
+
+        <!-- Controls for Category Tab -->
+        <div id="category-controls" class="flex items-center gap-2">
+            <span class="text-xs text-slate-400">Window:</span>
+            <select id="category-window-select"
+                    onchange="renderCategoryChart()"
+                    class="bg-slate-900 border border-slate-800 focus:border-brand-500 rounded-lg px-3 py-1.5 text-xs text-white outline-none">
+                <option value="all" selected>All Months</option>
+                <option value="6">Last 6 Months</option>
+                <option value="3">Last 3 Months</option>
+            </select>
+        </div>
+
+        <!-- Controls for Balance Tab -->
+        <div id="balance-controls" class="hidden flex items-center gap-2">
+            <span class="text-xs text-slate-400">View:</span>
+            <select id="balance-mode-select"
+                    onchange="renderBalanceChart()"
+                    class="bg-slate-900 border border-slate-800 focus:border-brand-500 rounded-lg px-3 py-1.5 text-xs text-white outline-none">
+                <option value="cumulative" selected>Cumulative Balance</option>
+                <option value="monthly_net">Monthly Net Delta</option>
+            </select>
+        </div>
+    </div>
+
+    <!-- Tab 1: Category Spending Trends -->
+    <div id="tab-panel-categories" class="space-y-3">
+        <div class="flex items-center justify-between text-xs text-slate-400">
+            <span>Monthly spending (£) by category — click legend items to toggle series</span>
+            <span class="font-mono text-slate-500">Expenses only (|amount|)</span>
+        </div>
+        <div class="relative h-80 w-full">
+            <canvas id="categoryTrendsCanvas"></canvas>
+        </div>
+    </div>
+
+    <!-- Tab 2: Balance Progress -->
+    <div id="tab-panel-balance" class="hidden space-y-3">
+        <div class="flex items-center justify-between text-xs text-slate-400">
+            <span id="balance-subtitle">Running net balance across logged entries (£)</span>
+            <span class="font-mono {% if net_balance >= 0 %}text-emerald-400{% else %}text-rose-400{% endif %}">
+                Current: {% if net_balance >= 0 %}+{% endif %}£{{ "%.2f"|format(net_balance) }}
+            </span>
+        </div>
+        <div class="relative h-80 w-full">
+            <canvas id="balanceProgressCanvas"></canvas>
+        </div>
+    </div>
+</div>
+
 <!-- Main Section Split -->
 <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
     <!-- Left Column: Quick Add and Info (1/3) -->
@@ -95,7 +162,6 @@
                             {% for category in ExpenseTypeEnum %}
                                 <option value="{{ category.value }}">{{ category.name }}</option>
                             {% endfor %}
-                        </select>
                         </select>
                     </div>
                     <div>
@@ -196,8 +262,196 @@
     </div>
 </div>
 
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
 <script>
     // Autofill date field to today
     document.getElementById('quick-add-date').valueAsDate = new Date();
+
+    const rawCategoryData = {{ category_chart_data | tojson }};
+    const rawBalanceData = {{ balance_chart_data | tojson }};
+
+    let categoryChartInstance = null;
+    let balanceChartInstance = null;
+
+    const gbpFormatter = new Intl.NumberFormat('en-GB', {
+        style: 'currency',
+        currency: 'GBP',
+        maximumFractionDigits: 2
+    });
+
+    function switchChartTab(tabName) {
+        const isCategories = tabName === 'categories';
+
+        document.getElementById('tab-panel-categories').classList.toggle('hidden', !isCategories);
+        document.getElementById('tab-panel-balance').classList.toggle('hidden', isCategories);
+
+        document.getElementById('category-controls').classList.toggle('hidden', !isCategories);
+        document.getElementById('balance-controls').classList.toggle('hidden', isCategories);
+
+        const catBtn = document.getElementById('tab-btn-categories');
+        const balBtn = document.getElementById('tab-btn-balance');
+
+        catBtn.className = isCategories
+            ? 'px-4 py-2 rounded-lg text-xs font-semibold transition-all bg-brand-600 text-white shadow-sm'
+            : 'px-4 py-2 rounded-lg text-xs font-semibold transition-all text-slate-400 hover:text-white';
+
+        balBtn.className = !isCategories
+            ? 'px-4 py-2 rounded-lg text-xs font-semibold transition-all bg-brand-600 text-white shadow-sm'
+            : 'px-4 py-2 rounded-lg text-xs font-semibold transition-all text-slate-400 hover:text-white';
+
+        if (isCategories) {
+            renderCategoryChart();
+            if (categoryChartInstance) categoryChartInstance.resize();
+        } else {
+            renderBalanceChart();
+            if (balanceChartInstance) balanceChartInstance.resize();
+        }
+    }
+
+    function renderCategoryChart() {
+        const windowVal = document.getElementById('category-window-select').value;
+        const allLabels = rawCategoryData.labels || [];
+        const sliceCount = windowVal === 'all' ? allLabels.length : Math.min(parseInt(windowVal, 10), allLabels.length);
+        const startIdx = Math.max(0, allLabels.length - sliceCount);
+
+        const labels = allLabels.slice(startIdx);
+        const datasets = (rawCategoryData.datasets || []).map(ds => ({
+            ...ds,
+            data: (ds.data || []).slice(startIdx)
+        }));
+
+        const ctx = document.getElementById('categoryTrendsCanvas').getContext('2d');
+        if (categoryChartInstance) {
+            categoryChartInstance.destroy();
+        }
+
+        categoryChartInstance = new Chart(ctx, {
+            type: 'line',
+            data: { labels, datasets },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                interaction: { mode: 'index', intersect: false },
+                plugins: {
+                    legend: {
+                        labels: { color: '#cbd5e1', boxWidth: 12, padding: 14 }
+                    },
+                    tooltip: {
+                        callbacks: {
+                            label: (item) => `${item.dataset.label}: ${gbpFormatter.format(item.parsed.y || 0)}`
+                        }
+                    }
+                },
+                scales: {
+                    x: {
+                        ticks: { color: '#94a3b8' },
+                        grid: { color: 'rgba(148, 163, 184, 0.1)' }
+                    },
+                    y: {
+                        beginAtZero: true,
+                        ticks: {
+                            color: '#94a3b8',
+                            callback: (val) => gbpFormatter.format(val)
+                        },
+                        grid: { color: 'rgba(148, 163, 184, 0.1)' }
+                    }
+                }
+            }
+        });
+    }
+
+    function renderBalanceChart() {
+        const mode = document.getElementById('balance-mode-select').value;
+        const subtitleEl = document.getElementById('balance-subtitle');
+        const ctx = document.getElementById('balanceProgressCanvas').getContext('2d');
+
+        if (balanceChartInstance) {
+            balanceChartInstance.destroy();
+        }
+
+        if (mode === 'monthly_net') {
+            subtitleEl.textContent = 'Monthly net change (provisions/uploads minus spending) (£)';
+            const values = rawBalanceData.monthlyNet || [];
+            balanceChartInstance = new Chart(ctx, {
+                type: 'bar',
+                data: {
+                    labels: rawBalanceData.monthlyLabels || [],
+                    datasets: [{
+                        label: 'Monthly Net Delta',
+                        data: values,
+                        backgroundColor: values.map(v => v >= 0 ? 'rgba(16, 185, 129, 0.65)' : 'rgba(244, 63, 94, 0.65)'),
+                        borderColor: values.map(v => v >= 0 ? '#10b981' : '#f43f5e'),
+                        borderWidth: 1,
+                        borderRadius: 6
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    plugins: {
+                        legend: { labels: { color: '#cbd5e1' } },
+                        tooltip: {
+                            callbacks: {
+                                label: (item) => `Net Delta: ${gbpFormatter.format(item.parsed.y || 0)}`
+                            }
+                        }
+                    },
+                    scales: {
+                        x: { ticks: { color: '#94a3b8' }, grid: { color: 'rgba(148, 163, 184, 0.1)' } },
+                        y: {
+                            ticks: { color: '#94a3b8', callback: (val) => gbpFormatter.format(val) },
+                            grid: { color: 'rgba(148, 163, 184, 0.1)' }
+                        }
+                    }
+                }
+            });
+        } else {
+            subtitleEl.textContent = 'Running net balance across logged entries (£)';
+            const values = rawBalanceData.cumulative || [];
+            const latestVal = values.length ? values[values.length - 1] : 0;
+            const lineColor = latestVal >= 0 ? '#10b981' : '#f43f5e';
+            const fillColor = latestVal >= 0 ? 'rgba(16, 185, 129, 0.14)' : 'rgba(244, 63, 94, 0.14)';
+
+            balanceChartInstance = new Chart(ctx, {
+                type: 'line',
+                data: {
+                    labels: rawBalanceData.labels || [],
+                    datasets: [{
+                        label: 'Cumulative Net Balance',
+                        data: values,
+                        borderColor: lineColor,
+                        backgroundColor: fillColor,
+                        fill: true,
+                        tension: 0.25,
+                        pointRadius: values.length > 40 ? 0 : 3
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    interaction: { mode: 'index', intersect: false },
+                    plugins: {
+                        legend: { labels: { color: '#cbd5e1' } },
+                        tooltip: {
+                            callbacks: {
+                                label: (item) => `Balance: ${gbpFormatter.format(item.parsed.y || 0)}`
+                            }
+                        }
+                    },
+                    scales: {
+                        x: { ticks: { color: '#94a3b8', maxTicksLimit: 10 }, grid: { color: 'rgba(148, 163, 184, 0.1)' } },
+                        y: {
+                            ticks: { color: '#94a3b8', callback: (val) => gbpFormatter.format(val) },
+                            grid: { color: 'rgba(148, 163, 184, 0.1)' }
+                        }
+                    }
+                }
+            });
+        }
+    }
+
+    document.addEventListener('DOMContentLoaded', () => {
+        renderCategoryChart();
+    });
 </script>
 {% endblock %}
